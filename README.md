@@ -6,7 +6,7 @@ The Hubitat app talks to Google's Smart Device Management (SDM) API and serves a
 
 | | |
 |---|---|
-| **App version** | 1.4.0 |
+| **App version** | 1.5.0 |
 | **Driver version** | 1.3.0 |
 | **License** | GPL-3.0 |
 
@@ -261,6 +261,10 @@ Tap the 🔇 button in the corner of a tile to turn audio on.
 | Camera listed as **"RTSP only – not playable"** | Older camera still in the Nest app | Move it to the Google Home app, then **Refresh camera list** |
 | Tile says **"Camera not found"** | Camera unselected in the app, or an old link/key | Select the camera in the app and click Done; use the current link from the app |
 | Tile says **"Google authorization expired – re-authorize in the Hubitat app"** | Google access expired or was revoked (Testing mode 7-day limit, password change, access removed) | Open the app → **Re-authorize with Google**. Publish the app (Step 1E) to stop weekly expiry |
+| `{"error":true,"type":"java.lang.Exception","message":"An unexpected error occurred."}` after Google sign-in, with `Character.xor()` in the Hubitat logs | Bug in app 1.4.0–1.4.1 | Update the app to 1.4.2 or later and sign in again |
+| Link shows `<token>invalid_token` | The link's Hubitat access token is no longer valid (old link, or app 1.4.0–1.4.3 after regenerating links) | Update the app to 1.4.4+, click **Done**, and copy fresh links from the app |
+| Cloud link shows `{"error":true,...,"An unexpected error occurred."}` but the local link works | The cloud relay hides the app's "Camera not found" page – usually an old link without `&key=` | Copy the current link from the app |
+| Tile says **"Google rate limit – retrying in a minute"**, or the log shows `429: Rate limited for the ExecuteDeviceCommand API` | Google's sandbox limits: about 10 commands per minute for your whole account, and 100 per hour per camera. Every screen showing a camera uses commands | Usually clears by itself within a minute. Show each camera on fewer screens at once, and update to 1.5.0+ |
 | Tile says **"Too many requests – wait a minute"** | More than 12 new streams for that camera in a minute | Wait a minute. If it keeps happening, a link may be leaked – regenerate links |
 | Tile is **blank on a Hubitat cloud dashboard** | Using the local link on an https page | Use the `cloudStreamTile` attribute |
 | **Black bars** around the video | Tile shape doesn't match the 16:9 video | Use `&fit=cover` (SharpTools links include it) or size tiles 4×2 |
@@ -276,6 +280,7 @@ Turn on **Debug logging** in the app's Options section and check **Logs** in Hub
 - Google limits each stream to 5 minutes. The player extends wired cameras in place; battery cameras get a new stream opened in the background just before expiry, so video continues without a blackout.
 - Leaving a **battery** camera on screen all day drains its battery faster. Streams stop whenever the dashboard isn't visible.
 - Each viewer opens its own stream. Several tablets showing the same camera means several streams.
+- Google's free (sandbox) tier limits commands to roughly **10 per minute for your whole account** and **100 per hour per camera**. Each screen showing a camera uses about one command to start and one every ~4.5 minutes to keep it going (battery cameras: a new stream instead). A few screens and a few cameras fit comfortably; many screens showing the same cameras all day can hit the limit, and you'll see "Google rate limit – retrying in a minute".
 - Google's connection can still end if you change your Google password, remove the app's access, or don't use it for about 6 months. The app's `status` attribute changes to `re-authorization needed` – you can use it in a Rule Machine rule to send yourself a notification.
 
 ---
@@ -296,6 +301,11 @@ Turn on **Debug logging** in the app's Options section and check **Logs** in Hub
 ## Changelog
 
 **App**
+- **1.5.0** – Uses fewer Google commands to avoid "429 Rate limited": no stop command, 60-second grace when a screen sleeps, later extends, proper back-off.
+- **1.4.4** – Fixed every link returning `invalid_token` after "Regenerate all viewer links".
+- **1.4.3** – Logs the reason a camera link is rejected.
+- **1.4.2** – Fixed "An unexpected error occurred" when signing in to Google and when opening camera links (1.4.0/1.4.1 bug).
+- **1.4.1** – Shorter one-time sign-in code.
 - **1.4.0** – Security: per-camera secret view keys, "Regenerate all viewer links" button, one-time code on the Google sign-in callback, HTML escaping, per-camera stream rate limit, generic error messages, no-referrer, Google access revoked on uninstall.
 - **1.3.0** – Fixed leaked/duplicate connections on reconnect; seamless stream renewal; always tries to extend streams; safer token storage; clear "re-authorize" warnings.
 - **1.2.0** – `fit=cover` option to remove black bars.

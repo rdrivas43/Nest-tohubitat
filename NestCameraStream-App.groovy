@@ -3,8 +3,18 @@
  *  https://github.com/rdrivas43/Nest-tohubitat
  *  License: GPL-3.0
  *
- *  Version: 1.4.0
+ *  Version: 1.5.0
  *  Changelog:
+ *    1.5.0 (2026-12-13) - Fewer Google API commands to avoid "429 Rate limited": no Stop
+ *                         command, 60 s grace when the screen is hidden, later extends,
+ *                         proper back-off on Google rate limits.
+ *    1.4.4 (2026-12-13) - Fix "invalid_token" on all links after "Regenerate all viewer links"
+ *                         (new access token wasn't saved). Issues a fresh token once on update.
+ *    1.4.3 (2026-12-13) - Logs why a camera link is rejected; sturdier key comparison.
+ *    1.4.2 (2026-12-13) - Fix "An unexpected error occurred" on Google sign-in and on camera
+ *                         links (MissingMethodException: Character.xor in key check).
+ *    1.4.1 (2026-12-13) - Fix "Request Header Fields Too Large" when authorizing with Google
+ *                         (shorter one-time sign-in code in the callback URL).
  *    1.4.0 (2026-12-13) - Security: per-camera secret view keys (old links stop working),
  *                         "Regenerate all viewer links" button, one-time nonce on the Google
  *                         OAuth callback, HTML escaping everywhere, per-camera stream rate
@@ -52,7 +62,7 @@ import groovy.json.JsonOutput
 import groovy.transform.Field
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String APP_VERSION = "1.4.0"
+@Field static final String APP_VERSION = "1.5.0"
 @Field static final String SDM_BASE  = "https://smartdevicemanagement.googleapis.com"
 @Field static final String TOKEN_URI  = "https://oauth2.googleapis.com/token"
 @Field static final String REDIRECT   = "https://cloud.hubitat.com/oauth/stateredirect"
@@ -95,7 +105,7 @@ mappings {
 def mainPage() {
     if (!state.accessToken) {
         try {
-            createAccessToken()
+            state.accessToken = createAccessToken()
         } catch (e) {
             return dynamicPage(name: "mainPage", title: "Nest Camera Stream", install: false, uninstall: true) {
                 section {
@@ -225,6 +235,15 @@ def uninstalled() {
 
 def initialize() {
     state.version = APP_VERSION
+    // 1.4.0–1.4.3 could save a stale access token after "Regenerate all viewer links",
+    // leaving every link with an invalid_token. Issue a fresh one once.
+    if (!state.tokenRepaired) {
+        try {
+            state.accessToken = createAccessToken()
+            state.tokenRepaired = true
+            log.info "Nest Camera Stream: issued a fresh access token – copy the new links into any external dashboards"
+        } catch (e) { log.error "Couldn't create access token – is OAuth enabled for this app? ${e.message}" }
+    }
     ensureViewKeys()
     log.info "Nest Camera Stream app v${APP_VERSION} initialized"
     syncChildDevices()
@@ -289,7 +308,11 @@ private String enc(String s) { URLEncoder.encode(s, "UTF-8") }
 
 private String authUrl() {
     // One-time nonce so the callback only accepts sign-ins this page started
-    if (!state.oauthNonce) state.oauthNonce = newSecret()
+    // Kept short: this ends up in the callback URL, and Hubitat's cloud relay
+    // rejects oversized requests ("Request Header Fields Too Large").
+    if (!state.oauthNonce || (state.oauthNonce as String).length() > 16) {
+        state.oauthNonce = UUID.randomUUID().toString().replace("-", "").take(16)
+    }
     String st = "${getHubUID()}/apps/${app.id}/handleAuth?access_token=${state.accessToken}&nonce=${state.oauthNonce}"
     return "https://nestservices.google.com/partnerconnections/${projectId}/auth" +
            "?redirect_uri=${enc(REDIRECT)}" +
@@ -439,32 +462,48 @@ private Map readBody() {
 
 // Each camera has its own secret view key, required on every request in addition to
 // Hubitat's access token. A leaked link exposes one camera only, and keys can be rotated.
-private boolean allowed(String id, String key) {
-    if (!id || !key || !(selectedCameras ?: []).contains(id) || !state.cameras?.get(id)) return false
-    String expected = state.viewKeys?.get(id)
-    return expected && safeEquals(expected, key)
+private boolean allowed(id, key) {
+    String why = null
+    String sid = id?.toString()
+    String skey = key?.toString()
+    List sel = (selectedCameras ?: []).collect { it.toString() }
+    Map cams = (state.cameras ?: [:]) as Map
+    Map keys = (state.viewKeys ?: [:]) as Map
+    String expected = keys[sid]?.toString()
+    if (!sid) why = "no device id"
+    else if (!skey) why = "link has no key"
+    else if (!sel.contains(sid)) why = "camera not selected (${sel.size()} selected)"
+    else if (!cams[sid]) why = "camera not in discovered list (${cams.size()} known)"
+    else if (!expected) why = "no key stored for this camera (${keys.size()} keys) – open the app and click Done"
+    else if (!safeEquals(expected, skey)) why = "key mismatch (link key ${skey.length()} chars) – link is out of date"
+    if (why) log.warn "Nest Camera Stream: rejected request for ...${sid ? sid.takeRight(6) : '?'}: ${why}"
+    return why == null
 }
 
-private boolean safeEquals(String a, String b) {
+private boolean safeEquals(a, b) {
+    a = a?.toString(); b = b?.toString()
+    if (a == null || b == null) return false
     if (a.length() != b.length()) return false
     int r = 0
-    for (int i = 0; i < a.length(); i++) r |= (a.charAt(i) ^ b.charAt(i))
+    // Explicit int conversion: Hubitat's Groovy has no xor for Character
+    for (int i = 0; i < a.length(); i++) r |= (((int) a.charAt(i)) ^ ((int) b.charAt(i)))
     return r == 0
 }
 
 private String newSecret() { UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "") }
 
 private void ensureViewKeys() {
-    Map keys = (state.viewKeys ?: [:]) as Map
-    (selectedCameras ?: []).each { id -> if (!keys[id]) keys[id] = newSecret() }
-    keys = keys.findAll { k, v -> (selectedCameras ?: []).contains(k) }
+    List sel = (selectedCameras ?: []).collect { it.toString() }
+    Map old = (state.viewKeys ?: [:]) as Map
+    Map keys = [:]
+    sel.each { id -> keys[id] = old[id] ?: newSecret() }
     state.viewKeys = keys
 }
 
 def regenerateLinks() {
     state.viewKeys = [:]
     ensureViewKeys()
-    try { createAccessToken() } catch (e) { log.warn "Couldn't rotate Hubitat access token: ${e.message}" }
+    try { state.accessToken = createAccessToken() } catch (e) { log.warn "Couldn't rotate Hubitat access token: ${e.message}" }
     streamLog.clear()
     getChildDevices().each { d -> String id = d.deviceNetworkId - "nestcam-"; if (state.cameras?.get(id)) updateChild(d, id) }
     log.warn "Nest Camera Stream: all viewer links regenerated – old links no longer work"
@@ -502,6 +541,7 @@ def apiGenerate() {
         return json([answerSdp: r.answerSdp, mediaSessionId: r.mediaSessionId, expiresAt: r.expiresAt])
     } catch (e) {
         log.warn "GenerateWebRtcStream failed for ${state.cameras[b.device].label}: ${errText(e)}"
+        if (httpStatus(e) == 429) return json([error: "Google rate limit"], 429)
         return json([error: "Camera unavailable"], 502)
     }
 }
@@ -514,7 +554,7 @@ def apiExtend() {
         return json([mediaSessionId: r.mediaSessionId ?: b.mediaSessionId, expiresAt: r.expiresAt])
     } catch (e) {
         logDebug "ExtendWebRtcStream failed: ${errText(e)}"
-        return json([error: "Extend failed"], 502)
+        return json([error: httpStatus(e) == 429 ? "Google rate limit" : "Extend failed"], httpStatus(e) == 429 ? 429 : 502)
     }
 }
 
@@ -546,7 +586,7 @@ private String sharpToolsUrl(String id) {
 def renderPlayer() {
     String id = params.device
     if (!allowed(id, params.key)) {
-        return render(contentType: "text/html", status: 404, data: page("Camera not found", "This camera isn't selected in the Nest Camera Stream app."))
+        return render(contentType: "text/html", status: 404, data: page("Camera not found", "This camera isn't selected in the Nest Camera Stream app, or this link is out of date. Copy the current link from the app."))
     }
     def cam = state.cameras[id]
     if (!cam.webrtc) {
@@ -598,7 +638,7 @@ private String playerHtml(String id, String label) {
 
   // One "session" = one RTCPeerConnection + one Google mediaSessionId.
   // gen increments on every (re)start/pause so stale async work can tell it's obsolete.
-  let active = null, gen = 0, renewTimer = null, retryTimer = null, backoff = 3000;
+  let active = null, gen = 0, renewTimer = null, retryTimer = null, backoff = 3000, connecting = false;
 
   function status(t){ statusEl.textContent = t || ''; statusEl.style.display = t ? 'block' : 'none'; }
 
@@ -615,10 +655,9 @@ private String playerHtml(String id, String label) {
     if (!s) return;
     clearTimeout(s.dcTimer);
     try { s.pc.close(); } catch(e){}
-    if (s.session) {
-      try { navigator.sendBeacon(api('stop'), JSON.stringify({device: DEVICE, key: KEY, mediaSessionId: s.session})); } catch(e){}
-      s.session = null;
-    }
+    // No StopWebRtcStream call: it counts against Google's command rate limit, and
+    // Google ends the session on its own once the connection closes or expires.
+    s.session = null;
   }
 
   // Opens a stream and resolves once video is flowing. Never touches the visible video.
@@ -676,7 +715,7 @@ private String playerHtml(String id, String label) {
 
   function scheduleRenew(s){
     clearTimeout(renewTimer);
-    const ms = Math.max(30000, (Date.parse(s.expiresAt) || (Date.now() + 300000)) - Date.now() - 60000);
+    const ms = Math.max(20000, (Date.parse(s.expiresAt) || (Date.now() + 300000)) - Date.now() - 30000);
     renewTimer = setTimeout(() => renew(s), ms);
   }
 
@@ -707,15 +746,24 @@ private String playerHtml(String id, String label) {
     clearTimeout(retryTimer); clearTimeout(renewTimer);
     if (document.hidden) return;
     if (!active) { status('Connecting…'); nameEl.classList.remove('live'); }
+    connecting = true;
     try {
       const s = await connect();
       if (myGen !== gen || document.hidden) { stopSession(s); return; }
       attach(s);
     } catch(e) {
       if (myGen !== gen) return;
+      if (/rate limit/i.test(e.message)) {
+        // Google's per-minute quota: wait it out instead of making it worse
+        status('Google rate limit – retrying in a minute');
+        retryTimer = setTimeout(start, 65000 + Math.random() * 15000);
+        return;
+      }
       status(e.message + ' – retrying');
-      retryTimer = setTimeout(start, backoff);
+      retryTimer = setTimeout(start, backoff + Math.random() * 1000);
       backoff = Math.min(backoff * 2, 60000);
+    } finally {
+      if (myGen === gen) connecting = false;
     }
   }
 
@@ -730,6 +778,7 @@ private String playerHtml(String id, String label) {
 
   function pause(){
     gen++;
+    connecting = false;
     clearTimeout(renewTimer); clearTimeout(retryTimer);
     const old = active;
     active = null;
@@ -739,7 +788,20 @@ private String playerHtml(String id, String label) {
   }
 
   // Don't burn API calls (or battery) when the dashboard isn't visible
-  document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); else start(); });
+  // Keep the stream through short blank/sleep periods (no new Google command on wake);
+  // only pause after 60 s hidden.
+  let hideTimer = null;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(pause, 60000);
+    } else {
+      clearTimeout(hideTimer);
+      if (active && active.pc.connectionState === 'connected') { scheduleRenew(active); return; }
+      if (connecting) return;   // a stream is already being opened
+      start();
+    }
+  });
   window.addEventListener('pagehide', pause);
 
   start();
@@ -758,6 +820,10 @@ private String page(String title, String msg) {
            "<meta name='referrer' content='no-referrer'>" +
            "<title>${esc(title)}</title></head><body style='font-family:sans-serif;padding:24px'>" +
            "<h2>${esc(title)}</h2><p>${esc(msg)}</p></body></html>"
+}
+
+private int httpStatus(e) {
+    try { return (e.response?.status ?: 0) as int } catch (ignored) { return 0 }
 }
 
 private String errText(e) {
