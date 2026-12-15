@@ -24,12 +24,13 @@ The Hubitat app talks to Google's Smart Device Management (SDM) API and serves a
 8. [Step 5 – Add cameras to a Hubitat Dashboard](#step-5--add-cameras-to-a-hubitat-dashboard)
 9. [Step 6 – Add cameras to SharpTools](#step-6--add-cameras-to-sharptools)
 10. [Other dashboards](#other-dashboards)
-11. [Updating](#updating)
-12. [Security](#security)
-13. [Troubleshooting](#troubleshooting)
-14. [Limits and known behaviour](#limits-and-known-behaviour)
-15. [Files in this repository](#files-in-this-repository)
-16. [Changelog](#changelog)
+11. [Android tablets and kiosk browsers](#android-tablets-and-kiosk-browsers)
+12. [Updating](#updating)
+13. [Security](#security)
+14. [Troubleshooting](#troubleshooting)
+15. [Limits and known behaviour](#limits-and-known-behaviour)
+16. [Files in this repository](#files-in-this-repository)
+17. [Changelog](#changelog)
 
 ---
 
@@ -228,11 +229,32 @@ Tap the 🔇 button in the corner of a tile to turn audio on.
 
 ---
 
+## Android tablets and kiosk browsers
+
+Wall-mounted Android tablets running Fully Kiosk Browser (or another kiosk app) work well, with a few settings worth checking.
+
+**Since 1.5.1 the player looks after itself.** Every 5 seconds it checks that new video frames are arriving. If the picture freezes for about 15 seconds, or the stream wasn't renewed in time, it opens a fresh stream on its own and briefly shows **"Video stalled – reconnecting…"**. Older versions could stay frozen on the last frame until the browser was fully closed and reopened.
+
+Recommended Fully Kiosk settings on each tablet:
+
+| Setting | Where | Why |
+|---|---|---|
+| **Autoplay Videos** – on | Web Content Settings | Lets the stream start without a tap |
+| **Keep Screen On** – on | Device Management | Stops Android from pausing the page (optional if the screen never sleeps) |
+| **Reload on Screen On** – on | Advanced Web Settings | Extra safety net if a screen does sleep |
+
+After updating the app, force-close the kiosk browser once and reopen it so the tablet loads the new player.
+
+---
+
 ## Updating
 
 1. Update the driver and app code (Package Manager **Update**, or **Import** again in Drivers Code / Apps Code).
 2. Open the Nest Camera Stream app and click **Done**. This refreshes the camera devices and their tile attributes.
 3. If release notes say links changed, copy the new links into your SharpTools tiles.
+4. Reload any wall tablets (force-close the kiosk browser and reopen it) so they pick up the new player.
+
+Earlier releases are kept in the [`archive/`](archive/) folder (for example `archive/v1.5.0/`). To roll back, paste that version's code into Apps Code / Drivers Code and click **Save**.
 
 ---
 
@@ -270,6 +292,8 @@ Tap the 🔇 button in the corner of a tile to turn audio on.
 | **Black bars** around the video | Tile shape doesn't match the 16:9 video | Use `&fit=cover` (SharpTools links include it) or size tiles 4×2 |
 | Tile shows **code instead of video** | Easy Dashboard doesn't render embedded pages | Use a classic Hubitat Dashboard |
 | **"Paused"** on a tile | The dashboard tab was hidden | It resumes automatically when the dashboard is visible |
+| Video **freezes on one frame** (often on Android tablets) and only comes back after fully closing the browser | The tablet's browser stopped decoding video or missed the stream renewal, while the connection still looked fine | Update to 1.5.1+, which detects the freeze and reconnects within about 20 seconds. See [Android tablets and kiosk browsers](#android-tablets-and-kiosk-browsers) |
+| Tile briefly shows **"Video stalled – reconnecting…"** | The 1.5.1+ watchdog caught a frozen picture and is opening a fresh stream | Nothing to do if it recovers. If it happens constantly, check the tablet's Wi-Fi signal |
 
 Turn on **Debug logging** in the app's Options section and check **Logs** in Hubitat for details.
 
@@ -279,6 +303,7 @@ Turn on **Debug logging** in the app's Options section and check **Logs** in Hub
 
 - Google limits each stream to 5 minutes. The player extends wired cameras in place; battery cameras get a new stream opened in the background just before expiry, so video continues without a blackout.
 - Leaving a **battery** camera on screen all day drains its battery faster. Streams stop whenever the dashboard isn't visible.
+- If a picture freezes, the player (1.5.1+) reconnects after about 15 seconds without new frames. Each reconnect uses one Google command.
 - Each viewer opens its own stream. Several tablets showing the same camera means several streams.
 - Google's free (sandbox) tier limits commands to roughly **10 per minute for your whole account** and **100 per hour per camera**. Each screen showing a camera uses about one command to start and one every ~4.5 minutes to keep it going (battery cameras: a new stream instead). A few screens and a few cameras fit comfortably; many screens showing the same cameras all day can hit the limit, and you'll see "Google rate limit – retrying in a minute".
 - Google's connection can still end if you change your Google password, remove the app's access, or don't use it for about 6 months. The app's `status` attribute changes to `re-authorization needed` – you can use it in a Rule Machine rule to send yourself a notification.
@@ -295,6 +320,7 @@ Turn on **Debug logging** in the app's Options section and check **Logs** in Hub
 | `index.html` | App home page (used by Google's sign-in screen) |
 | `privacy.html` | Privacy policy (used by Google's sign-in screen) |
 | `README.md` | This guide |
+| `archive/` | Previous releases, one folder per version, for rolling back |
 
 ---
 
