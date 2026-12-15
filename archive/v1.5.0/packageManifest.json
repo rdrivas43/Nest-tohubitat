@@ -1,0 +1,30 @@
+{
+  "packageName": "Nest Camera Stream",
+  "author": "RDR",
+  "version": "1.5.0",
+  "minimumHEVersion": "2.3.0",
+  "dateReleased": "2026-12-13",
+  "documentationLink": "https://github.com/rdrivas43/Nest-tohubitat#readme",
+  "communityLink": "https://github.com/rdrivas43/Nest-tohubitat/issues",
+  "releaseNotes": "1.5.0 - Fewer Google API commands to avoid 429 rate limits. 1.4.4 - Fix invalid_token after regenerating links. 1.4.3 - Log why links are rejected. 1.4.2 - Fix Google sign-in and camera link errors (Character.xor). 1.4.1 - Shorter sign-in code. 1.4.0 - Per-camera secret view keys, link regeneration, OAuth nonce, rate limiting, HTML escaping.",
+  "apps": [
+    {
+      "id": "6f1d6a52-3e0b-4b7e-9c1a-8e2f4f6b9a01",
+      "name": "Nest Camera Stream",
+      "namespace": "rdr",
+      "location": "https://raw.githubusercontent.com/rdrivas43/Nest-tohubitat/main/NestCameraStream-App.groovy",
+      "required": true,
+      "oauth": true,
+      "primary": true
+    }
+  ],
+  "drivers": [
+    {
+      "id": "0c8b3a77-5d2e-4f19-a6b4-2d7e9c3f1b02",
+      "name": "Nest Camera Stream",
+      "namespace": "rdr",
+      "location": "https://raw.githubusercontent.com/rdrivas43/Nest-tohubitat/main/NestCameraStream-Driver.groovy",
+      "required": true
+    }
+  ]
+}
