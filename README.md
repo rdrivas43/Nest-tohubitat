@@ -6,7 +6,7 @@ The Hubitat app talks to Google's Smart Device Management (SDM) API and serves a
 
 | | |
 |---|---|
-| **App version** | 1.5.0 |
+| **App version** | 1.5.1 |
 | **Driver version** | 1.3.0 |
 | **License** | GPL-3.0 |
 
@@ -301,6 +301,7 @@ Turn on **Debug logging** in the app's Options section and check **Logs** in Hub
 ## Changelog
 
 **App**
+- **1.5.1** – Fixes frozen video on Android tablets (Fully Kiosk) after the screen sleeps: the player now notices when frames stop and reconnects by itself.
 - **1.5.0** – Uses fewer Google commands to avoid "429 Rate limited": no stop command, 60-second grace when a screen sleeps, later extends, proper back-off.
 - **1.4.4** – Fixed every link returning `invalid_token` after "Regenerate all viewer links".
 - **1.4.3** – Logs the reason a camera link is rejected.

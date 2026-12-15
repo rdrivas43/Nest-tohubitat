@@ -3,8 +3,11 @@
  *  https://github.com/rdrivas43/Nest-tohubitat
  *  License: GPL-3.0
  *
- *  Version: 1.5.0
+ *  Version: 1.5.1
  *  Changelog:
+ *    1.5.1 (2026-12-14) - Android tablets / Fully Kiosk: stall watchdog reconnects when the
+ *                         picture freezes after the screen sleeps; re-arms renewal after
+ *                         the device wakes; resumes on focus/pageshow.
  *    1.5.0 (2026-12-13) - Fewer Google API commands to avoid "429 Rate limited": no Stop
  *                         command, 60 s grace when the screen is hidden, later extends,
  *                         proper back-off on Google rate limits.
@@ -62,7 +65,7 @@ import groovy.json.JsonOutput
 import groovy.transform.Field
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String APP_VERSION = "1.5.0"
+@Field static final String APP_VERSION = "1.5.1"
 @Field static final String SDM_BASE  = "https://smartdevicemanagement.googleapis.com"
 @Field static final String TOKEN_URI  = "https://oauth2.googleapis.com/token"
 @Field static final String REDIRECT   = "https://cloud.hubitat.com/oauth/stateredirect"
@@ -803,6 +806,48 @@ private String playerHtml(String id, String label) {
     }
   });
   window.addEventListener('pagehide', pause);
+
+  // Stall watchdog (Android tablets / Fully Kiosk): when the screen sleeps, Android can
+  // freeze timers and the video decoder without firing visibilitychange. On wake the
+  // connection may still say "connected" while the picture is frozen on the last frame.
+  // Every 5 s: if no new frames have been decoded for ~15 s, or the device slept past
+  // the stream's expiry, open a fresh stream.
+  let lastFrames = -1, lastProgress = Date.now(), lastTick = Date.now();
+  async function framesDecoded(s){
+    try {
+      const stats = await s.pc.getStats();
+      let n = null;
+      stats.forEach(r => { if (r.type === 'inbound-rtp' && (r.kind === 'video' || r.mediaType === 'video')) n = r.framesDecoded; });
+      if (n != null) return n;
+    } catch(e){}
+    const q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
+    return q ? q.totalVideoFrames : null;
+  }
+  async function watchdog(){
+    const now = Date.now(), slept = now - lastTick > 20000;
+    lastTick = now;
+    if (document.hidden || connecting || !active) { lastFrames = -1; lastProgress = now; return; }
+    const s = active;
+    if (s.expiresAt && Date.parse(s.expiresAt) < now) { reconnect('Reconnecting…'); return; }
+    if (slept) scheduleRenew(s);   // timers were frozen; re-arm renewal from the real clock
+    const n = await framesDecoded(s);
+    if (active !== s) return;
+    if (n == null) return;
+    if (n !== lastFrames) { lastFrames = n; lastProgress = now; return; }
+    if (video.paused) video.play().catch(() => {});
+    if (now - lastProgress > 15000) {
+      lastFrames = -1; lastProgress = now;
+      reconnect('Video stalled – reconnecting…');
+    }
+  }
+  setInterval(watchdog, 5000);
+  // Some Android WebViews fire these instead of visibilitychange on wake
+  ['focus', 'pageshow'].forEach(ev => window.addEventListener(ev, () => {
+    if (document.hidden) return;
+    clearTimeout(hideTimer);
+    if (!active && !connecting) { start(); return; }
+    lastTick = 0; watchdog();
+  }));
 
   start();
 })();
