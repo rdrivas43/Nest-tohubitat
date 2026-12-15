@@ -235,13 +235,13 @@ Wall-mounted Android tablets running Fully Kiosk Browser (or another kiosk app) 
 
 **Since 1.5.1 the player looks after itself.** Every 5 seconds it checks that new video frames are arriving. If the picture freezes for about 15 seconds, or the stream wasn't renewed in time, it opens a fresh stream on its own and briefly shows **"Video stalled – reconnecting…"**. Older versions could stay frozen on the last frame until the browser was fully closed and reopened.
 
-Recommended Fully Kiosk settings on each tablet:
+Recommended Fully Kiosk settings on each tablet (swipe in from the left edge of the screen → **Settings**, or use Fully's Remote Admin page at `http://<tablet-ip>:2323` if it is turned on):
 
 | Setting | Where | Why |
 |---|---|---|
 | **Autoplay Videos** – on | Web Content Settings | Lets the stream start without a tap |
 | **Keep Screen On** – on | Device Management | Stops Android from pausing the page (optional if the screen never sleeps) |
-| **Reload on Screen On** – on | Advanced Web Settings | Extra safety net if a screen does sleep |
+| **Auto Reload on Screen On** – on | Web Auto Reload | Extra safety net if a screen does sleep |
 
 After updating the app, force-close the kiosk browser once and reopen it so the tablet loads the new player.
 
