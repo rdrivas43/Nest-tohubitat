@@ -3,8 +3,11 @@
  *  https://github.com/rdrivas43/Nest-tohubitat
  *  License: GPL-3.0
  *
- *  Version: 1.5.1
+ *  Version: 1.5.2
  *  Changelog:
+ *    1.5.2 (2026-12-15) - Android tablets: fix picture freezing while the stream keeps running.
+ *                         Each renewed stream gets a fresh video element, and the watchdog
+ *                         now checks frames actually drawn on screen, not just decoded.
  *    1.5.1 (2026-12-14) - Android tablets / Fully Kiosk: stall watchdog reconnects when the
  *                         picture freezes after the screen sleeps; re-arms renewal after
  *                         the device wakes; resumes on focus/pageshow.
@@ -65,7 +68,7 @@ import groovy.json.JsonOutput
 import groovy.transform.Field
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String APP_VERSION = "1.5.1"
+@Field static final String APP_VERSION = "1.5.2"
 @Field static final String SDM_BASE  = "https://smartdevicemanagement.googleapis.com"
 @Field static final String TOKEN_URI  = "https://oauth2.googleapis.com/token"
 @Field static final String REDIRECT   = "https://cloud.hubitat.com/oauth/stateredirect"
@@ -611,7 +614,7 @@ private String playerHtml(String id, String label) {
 <title>${safeLabel}</title>
 <style>
   html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:-apple-system,Segoe UI,Roboto,sans-serif}
-  video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
+  video{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:contain;background:#000;display:block}
   #status{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);text-align:center;color:#bbb;font-size:14px;padding:0 12px;pointer-events:none}
   #bar{position:absolute;left:8px;bottom:8px;right:8px;display:flex;justify-content:space-between;align-items:center;color:#fff;font-size:12px;opacity:.85;pointer-events:none}
   #bar span{background:rgba(0,0,0,.45);padding:3px 7px;border-radius:4px}
@@ -631,13 +634,24 @@ private String playerHtml(String id, String label) {
   const base = url.pathname.replace(/\\/player\\/?\$/, '');
   const api = p => base + '/' + p + '?access_token=' + encodeURIComponent(token);
 
-  const video = document.getElementById('v');
+  let video = document.getElementById('v');
   const statusEl = document.getElementById('status');
   const nameEl = document.getElementById('name');
   const muteBtn = document.getElementById('mute');
   if (url.searchParams.get('label') === '0') nameEl.style.visibility = 'hidden';
   // fit=cover fills the tile (crops edges, no black bars); default is contain
-  if (url.searchParams.get('fit') === 'cover') video.style.objectFit = 'cover';
+  const FIT = url.searchParams.get('fit') === 'cover' ? 'cover' : 'contain';
+  video.style.objectFit = FIT;
+
+  // Count frames actually drawn on screen (not just decoded). Android WebView can keep
+  // decoding while the picture on screen is frozen, so this is what the watchdog checks.
+  function trackFrames(v){
+    v.presented = 0;
+    if (!v.requestVideoFrameCallback) return;
+    const tick = (now, meta) => { v.presented = (meta && meta.presentedFrames) || (v.presented + 1); if (v.isConnected) v.requestVideoFrameCallback(tick); };
+    v.requestVideoFrameCallback(tick);
+  }
+  trackFrames(video);
 
   // One "session" = one RTCPeerConnection + one Google mediaSessionId.
   // gen increments on every (re)start/pause so stale async work can tell it's obsolete.
@@ -645,7 +659,8 @@ private String playerHtml(String id, String label) {
 
   function status(t){ statusEl.textContent = t || ''; statusEl.style.display = t ? 'block' : 'none'; }
 
-  muteBtn.onclick = () => { video.muted = !video.muted; muteBtn.textContent = video.muted ? '🔇' : '🔊'; };
+  let muted = true;
+  muteBtn.onclick = () => { muted = !muted; video.muted = muted; muteBtn.textContent = muted ? '🔇' : '🔊'; };
 
   async function post(path, body){
     const r = await fetch(api(path), {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
@@ -700,8 +715,21 @@ private String playerHtml(String id, String label) {
   function attach(s){
     const old = active;
     active = s;
-    video.srcObject = s.ms;
-    video.play().catch(() => {});
+    // Fresh <video> element for every stream: Android WebView can stop drawing a video
+    // whose srcObject is swapped. The new element sits on top until it plays, then the
+    // old one is removed (no blackout).
+    const oldVideo = video, v = document.createElement('video');
+    v.autoplay = true; v.muted = muted; v.playsInline = true; v.setAttribute('playsinline', '');
+    v.style.objectFit = FIT;
+    oldVideo.after(v);
+    video = v;
+    trackFrames(v);
+    v.srcObject = s.ms;
+    v.play().catch(() => {});
+    let swapped = false;
+    const retire = () => { if (swapped) return; swapped = true; oldVideo.srcObject = null; oldVideo.remove(); };
+    v.addEventListener('playing', retire, {once: true});
+    setTimeout(retire, 4000);
     status(''); nameEl.classList.add('live'); backoff = 3000;
     stopSession(old);
     s.pc.addEventListener('connectionstatechange', () => {
@@ -748,7 +776,7 @@ private String playerHtml(String id, String label) {
     const myGen = ++gen;
     clearTimeout(retryTimer); clearTimeout(renewTimer);
     if (document.hidden) return;
-    if (!active) { status('Connecting…'); nameEl.classList.remove('live'); }
+    if (!active) { if (!statusEl.textContent) status('Connecting…'); nameEl.classList.remove('live'); }
     connecting = true;
     try {
       const s = await connect();
@@ -814,6 +842,7 @@ private String playerHtml(String id, String label) {
   // the stream's expiry, open a fresh stream.
   let lastFrames = -1, lastProgress = Date.now(), lastTick = Date.now();
   async function framesDecoded(s){
+    if (video.requestVideoFrameCallback) return video.presented;
     try {
       const stats = await s.pc.getStats();
       let n = null;

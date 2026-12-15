@@ -6,7 +6,7 @@ The Hubitat app talks to Google's Smart Device Management (SDM) API and serves a
 
 | | |
 |---|---|
-| **App version** | 1.5.1 |
+| **App version** | 1.5.2 |
 | **Driver version** | 1.3.0 |
 | **License** | GPL-3.0 |
 
@@ -233,7 +233,7 @@ Tap the 🔇 button in the corner of a tile to turn audio on.
 
 Wall-mounted Android tablets running Fully Kiosk Browser (or another kiosk app) work well, with a few settings worth checking.
 
-**Since 1.5.1 the player looks after itself.** Every 5 seconds it checks that new video frames are arriving. If the picture freezes for about 15 seconds, or the stream wasn't renewed in time, it opens a fresh stream on its own and briefly shows **"Video stalled – reconnecting…"**. Older versions could stay frozen on the last frame until the browser was fully closed and reopened.
+**Since 1.5.1 the player looks after itself.** Every 5 seconds it checks that new video frames are being drawn on screen (1.5.2+; 1.5.1 only checked that frames were decoded, which missed some Android freezes). If the picture freezes for about 15 seconds, or the stream wasn't renewed in time, it opens a fresh stream on its own and briefly shows **"Video stalled – reconnecting…"**. Older versions could stay frozen on the last frame until the browser was fully closed and reopened.
 
 Recommended Fully Kiosk settings on each tablet (swipe in from the left edge of the screen → **Settings**, or use Fully's Remote Admin page at `http://<tablet-ip>:2323` if it is turned on):
 
@@ -292,7 +292,7 @@ Earlier releases are kept in the [`archive/`](archive/) folder (for example `arc
 | **Black bars** around the video | Tile shape doesn't match the 16:9 video | Use `&fit=cover` (SharpTools links include it) or size tiles 4×2 |
 | Tile shows **code instead of video** | Easy Dashboard doesn't render embedded pages | Use a classic Hubitat Dashboard |
 | **"Paused"** on a tile | The dashboard tab was hidden | It resumes automatically when the dashboard is visible |
-| Video **freezes on one frame** (often on Android tablets) and only comes back after fully closing the browser | The tablet's browser stopped decoding video or missed the stream renewal, while the connection still looked fine | Update to 1.5.1+, which detects the freeze and reconnects within about 20 seconds. See [Android tablets and kiosk browsers](#android-tablets-and-kiosk-browsers) |
+| Video **freezes on one frame** (often on Android tablets) and only comes back after fully closing the browser | The tablet's browser stopped decoding video or missed the stream renewal, while the connection still looked fine | Update to 1.5.2+, which detects the freeze and reconnects within about 20 seconds. See [Android tablets and kiosk browsers](#android-tablets-and-kiosk-browsers) |
 | Tile briefly shows **"Video stalled – reconnecting…"** | The 1.5.1+ watchdog caught a frozen picture and is opening a fresh stream | Nothing to do if it recovers. If it happens constantly, check the tablet's Wi-Fi signal |
 
 Turn on **Debug logging** in the app's Options section and check **Logs** in Hubitat for details.
@@ -327,6 +327,7 @@ Turn on **Debug logging** in the app's Options section and check **Logs** in Hub
 ## Changelog
 
 **App**
+- **1.5.2** – Fixes the picture freezing on Android tablets (Fully Kiosk) while the stream keeps running: each renewed stream gets a fresh video element, and the watchdog checks frames actually drawn on screen.
 - **1.5.1** – Fixes frozen video on Android tablets (Fully Kiosk) after the screen sleeps: the player now notices when frames stop and reconnects by itself.
 - **1.5.0** – Uses fewer Google commands to avoid "429 Rate limited": no stop command, 60-second grace when a screen sleeps, later extends, proper back-off.
 - **1.4.4** – Fixed every link returning `invalid_token` after "Regenerate all viewer links".
