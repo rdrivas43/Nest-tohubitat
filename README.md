@@ -6,8 +6,8 @@ The Hubitat app talks to Google's Smart Device Management (SDM) API and serves a
 
 | | |
 |---|---|
-| **App version** | 1.5.2 |
-| **Driver version** | 1.3.0 |
+| **App version** | 1.6.0 |
+| **Driver version** | 1.4.0 |
 | **License** | GPL-3.0 |
 
 ---
@@ -343,6 +343,7 @@ Turn on **Debug logging** in the app's Options section and check **Logs** in Hub
 - **1.0.0** – First release.
 
 **Driver**
+- **1.4.0** – `status` is now a pick list in Rule Machine, no redundant refresh on install, fewer state writes, and a log warning if the app is missing.
 - **1.3.0** – Added `status` attribute.
 - **1.1.0** – Added `sharpToolsUrl` attribute.
 - **1.0.0** – First release.
