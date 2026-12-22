@@ -264,7 +264,7 @@ Earlier releases are kept in the [`archive/`](archive/) folder (for example `arc
 - Each camera has its **own key**, so one leaked link only exposes one camera.
 - If a link is exposed, open the app and click **Regenerate all viewer links** (in the **Security** section). All old links stop working; paste the new ones into your dashboards.
 - The Google sign-in callback only accepts a sign-in started from the app page (one-time code).
-- Each camera is limited to 12 new streams per minute to protect your Google API limits if a link leaks.
+- Each camera is limited to 5 new streams per minute, and the app to 10 Google commands per minute overall (Google's own limits), which also protects you if a link leaks.
 - Uninstalling the app revokes its access to your Google account.
 - **Local** links use plain `http` on your home network, which is normal for home hubs. Use the **cloud** links outside your home.
 
@@ -285,9 +285,10 @@ Earlier releases are kept in the [`archive/`](archive/) folder (for example `arc
 | Tile says **"Google authorization expired – re-authorize in the Hubitat app"** | Google access expired or was revoked (Testing mode 7-day limit, password change, access removed) | Open the app → **Re-authorize with Google**. Publish the app (Step 1E) to stop weekly expiry |
 | `{"error":true,"type":"java.lang.Exception","message":"An unexpected error occurred."}` after Google sign-in, with `Character.xor()` in the Hubitat logs | Bug in app 1.4.0–1.4.1 | Update the app to 1.4.2 or later and sign in again |
 | Link shows `<token>invalid_token` | The link's Hubitat access token is no longer valid (old link, or app 1.4.0–1.4.3 after regenerating links) | Update the app to 1.4.4+, click **Done**, and copy fresh links from the app |
-| Cloud link shows `{"error":true,...,"An unexpected error occurred."}` but the local link works | The cloud relay hides the app's "Camera not found" page – usually an old link without `&key=` | Copy the current link from the app |
+| A link shows `{"error":true,...,"An unexpected error occurred."}` | The link was rejected (usually an old link without `&key=`), and app versions before 1.6.0 crashed instead of showing "Camera not found" | Update to 1.6.0+ and copy the current link from the app |
 | Tile says **"Google rate limit – retrying in a minute"**, or the log shows `429: Rate limited for the ExecuteDeviceCommand API` | Google's sandbox limits: about 10 commands per minute for your whole account, and 100 per hour per camera. Every screen showing a camera uses commands | Usually clears by itself within a minute. Show each camera on fewer screens at once, and update to 1.5.0+ |
-| Tile says **"Too many requests – wait a minute"** | More than 12 new streams for that camera in a minute | Wait a minute. If it keeps happening, a link may be leaked – regenerate links |
+| Tile says **"Link out of date"** | The links were regenerated, or the camera was unselected | Copy the current link from the app. The tile stops calling the hub until the page is reopened or refocused |
+| Tile says **"Camera offline"** | Google reports the camera isn't available for streaming | Check the camera's power and Wi-Fi in the Google Home app |
 | Tile is **blank on a Hubitat cloud dashboard** | Using the local link on an https page | Use the `cloudStreamTile` attribute |
 | **Black bars** around the video | Tile shape doesn't match the 16:9 video | Use `&fit=cover` (SharpTools links include it) or size tiles 4×2 |
 | Tile shows **code instead of video** | Easy Dashboard doesn't render embedded pages | Use a classic Hubitat Dashboard |
@@ -327,6 +328,7 @@ Turn on **Debug logging** in the app's Options section and check **Logs** in Hub
 ## Changelog
 
 **App**
+- **1.6.0** – Fixes rejected links showing "An unexpected error occurred", links breaking after the first **Done**, devices being deleted when Google returns no cameras, and expired tokens being reused. Stays under Google's rate limits by itself, remembers cameras that can't extend, no longer depends on the tablet's clock, and has no black flash on renewal. Clearer error messages, a confirmation before regenerating links, and debug logging that turns itself off after 30 minutes.
 - **1.5.2** – Fixes the picture freezing on Android tablets (Fully Kiosk) while the stream keeps running: each renewed stream gets a fresh video element, and the watchdog checks frames actually drawn on screen.
 - **1.5.1** – Fixes frozen video on Android tablets (Fully Kiosk) after the screen sleeps: the player now notices when frames stop and reconnects by itself.
 - **1.5.0** – Uses fewer Google commands to avoid "429 Rate limited": no stop command, 60-second grace when a screen sleeps, later extends, proper back-off.
