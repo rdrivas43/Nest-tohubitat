@@ -3,8 +3,21 @@
  *  https://github.com/rdrivas43/Nest-tohubitat
  *  License: GPL-3.0
  *
- *  Version: 1.5.2
+ *  Version: 1.6.0
  *  Changelog:
+ *    1.6.0 (2026-12-21) - Fix: rejected links crashed with "An unexpected error occurred" instead
+ *                         of showing "Camera not found" (String.takeRight isn't in Groovy 2.4).
+ *                         Fix: links shown before the first "Done" stopped working after it.
+ *                         Fix: an empty camera list from Google no longer deletes devices.
+ *                         Fix: unticking/re-ticking a camera before "Done" keeps its link.
+ *                         Fix: expired Google token could be reused; retries once on 401.
+ *                         App stays under Google's limits itself (5 new streams/min per camera,
+ *                         10 commands/min overall).
+ *                         Player: remembers cameras that can't extend, renewal no longer depends
+ *                         on the tablet's clock, no black flash on renewal, keeps the current
+ *                         stream if a renewal fails, stops retrying on out-of-date links.
+ *                         Clearer errors, confirm before regenerating links, debug logging
+ *                         turns off after 30 minutes, request timeouts.
  *    1.5.2 (2026-12-15) - Android tablets: fix picture freezing while the stream keeps running.
  *                         Each renewed stream gets a fresh video element, and the watchdog
  *                         now checks frames actually drawn on screen, not just decoded.
@@ -68,7 +81,7 @@ import groovy.json.JsonOutput
 import groovy.transform.Field
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String APP_VERSION = "1.5.2"
+@Field static final String APP_VERSION = "1.6.0"
 @Field static final String SDM_BASE  = "https://smartdevicemanagement.googleapis.com"
 @Field static final String TOKEN_URI  = "https://oauth2.googleapis.com/token"
 @Field static final String REDIRECT   = "https://cloud.hubitat.com/oauth/stateredirect"
@@ -76,8 +89,11 @@ import java.util.concurrent.ConcurrentHashMap
 @Field static final String CMD_PREFIX = "sdm.devices.commands.CameraLiveStream."
 @Field static final String CHILD_DRIVER = "Nest Camera Stream"
 @Field static final String NAMESPACE  = "rdr"
-@Field static final int MAX_STREAMS_PER_MIN = 12          // per camera, guards against a leaked link
-@Field static ConcurrentHashMap<String, List> streamLog = new ConcurrentHashMap<>()
+// Google's sandbox limits: https://developers.google.com/nest/device-access/project/limits
+@Field static final int MAX_STREAMS_PER_MIN  = 5           // new streams, per camera
+@Field static final int MAX_COMMANDS_PER_MIN = 10          // all commands, all cameras
+@Field static final int HTTP_TIMEOUT = 20                  // seconds
+@Field static ConcurrentHashMap<String, List> callLog = new ConcurrentHashMap<>()
 
 definition(
     name: "Nest Camera Stream",
@@ -112,6 +128,7 @@ def mainPage() {
     if (!state.accessToken) {
         try {
             state.accessToken = createAccessToken()
+            state.tokenRepaired = true   // already fresh – don't replace it on the first Done
         } catch (e) {
             return dynamicPage(name: "mainPage", title: "Nest Camera Stream", install: false, uninstall: true) {
                 section {
@@ -196,13 +213,19 @@ def mainPage() {
             section("Security") {
                 paragraph "<small>Every link includes a secret key. If a link was shared or exposed, regenerate: " +
                           "all old links stop working and you'll need to paste the new ones into your dashboards.</small>"
-                input "regenLinks", "button", title: "Regenerate all viewer links"
+                if (((state.confirmRegen ?: 0) as long) > now() - 120000L) {
+                    paragraph "<b>Regenerate all links?</b> Every link you've already pasted into a dashboard will stop working."
+                    input "regenConfirm", "button", title: "Yes, regenerate"
+                    input "regenCancel", "button", title: "Cancel"
+                } else {
+                    input "regenLinks", "button", title: "Regenerate all viewer links"
+                }
             }
         }
 
         section("Options") {
             input "tileHeight", "number", title: "Tile iframe height (px, blank = fill tile)", required: false
-            input "logEnable", "bool", title: "Debug logging", defaultValue: false
+            input "logEnable", "bool", title: "Debug logging (turns off after 30 minutes)", defaultValue: false
         }
 
         section {
@@ -213,7 +236,12 @@ def mainPage() {
 
 def appButtonHandler(btn) {
     if (btn == "discover") discoverCameras()
-    if (btn == "regenLinks") regenerateLinks()
+    if (btn == "regenLinks") state.confirmRegen = now()
+    if (btn == "regenCancel") state.remove("confirmRegen")
+    if (btn == "regenConfirm") {
+        state.remove("confirmRegen")
+        regenerateLinks()
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -232,6 +260,7 @@ def uninstalled() {
         try {
             httpPost([uri: "https://oauth2.googleapis.com/revoke",
                       requestContentType: "application/x-www-form-urlencoded",
+                      timeout: HTTP_TIMEOUT,
                       body: [token: state.refreshToken]]) { }
             log.info "Revoked Google access"
         } catch (e) { log.warn "Couldn't revoke Google access: ${errText(e)}" }
@@ -250,16 +279,25 @@ def initialize() {
             log.info "Nest Camera Stream: issued a fresh access token – copy the new links into any external dashboards"
         } catch (e) { log.error "Couldn't create access token – is OAuth enabled for this app? ${e.message}" }
     }
-    ensureViewKeys()
+    ensureViewKeys(true)
+    state.remove("confirmRegen")
     log.info "Nest Camera Stream app v${APP_VERSION} initialized"
     syncChildDevices()
     setChildStatus(atomicState.authError ? "re-authorization needed" : (state.refreshToken ? "ok" : "not connected"))
     if (state.refreshToken) runEvery30Minutes("refreshGoogleToken")
+    if (logEnable) runIn(1800, "logsOff")
+}
+
+def logsOff() {
+    app.updateSetting("logEnable", [value: "false", type: "bool"])
+    log.info "Nest Camera Stream: debug logging turned off"
 }
 
 private void syncChildDevices() {
     List wanted = (selectedCameras ?: []).findAll { state.cameras?.get(it) }
-    Set wantedDnis = wanted.collect { "nestcam-${it}" } as Set
+    // Only remove devices the user deselected. A camera that's merely missing from
+    // Google's list keeps its device, so dashboards and rules survive.
+    Set wantedDnis = (selectedCameras ?: []).collect { "nestcam-${it}".toString() } as Set
 
     getChildDevices().each { d ->
         if (!wantedDnis.contains(d.deviceNetworkId)) {
@@ -346,6 +384,7 @@ def handleAuth() {
         httpPost([uri: TOKEN_URI,
                   requestContentType: "application/x-www-form-urlencoded",
                   contentType: "application/json",
+                  timeout: HTTP_TIMEOUT,
                   body: [client_id: clientId, client_secret: clientSecret, code: code,
                          grant_type: "authorization_code", redirect_uri: REDIRECT]]) { resp ->
             saveTokens(resp.data)
@@ -375,13 +414,16 @@ private void saveTokens(data) {
 
 def refreshGoogleToken() {
     if (!state.refreshToken) return
-    // Another request refreshed in the last 30 s – reuse its token
-    if (((atomicState.lastRefreshAttempt ?: 0) as long) > now() - 30000L && atomicState.googleAccessToken) return
+    // Tried in the last 30 s: skip if that gave us a good token, or if Google rejected
+    // the authorization (retrying won't help until the user re-authorizes)
+    boolean recent = ((atomicState.lastRefreshAttempt ?: 0) as long) > now() - 30000L
+    if (recent && (tokenValid(120000L) || atomicState.authError)) return
     atomicState.lastRefreshAttempt = now()
     try {
         httpPost([uri: TOKEN_URI,
                   requestContentType: "application/x-www-form-urlencoded",
                   contentType: "application/json",
+                  timeout: HTTP_TIMEOUT,
                   body: [client_id: clientId, client_secret: clientSecret,
                          refresh_token: state.refreshToken, grant_type: "refresh_token"]]) { resp ->
             saveTokens(resp.data)
@@ -402,11 +444,14 @@ def refreshGoogleToken() {
     }
 }
 
+private boolean tokenValid(long marginMs) {
+    return atomicState.googleAccessToken && now() < ((atomicState.googleTokenExpires ?: 0) as long) - marginMs
+}
+
+// Returns null when there's no usable token (never an expired one)
 private String googleToken() {
-    if (!atomicState.googleAccessToken || now() > ((atomicState.googleTokenExpires ?: 0) as long) - 120000L) {
-        refreshGoogleToken()
-    }
-    return atomicState.googleAccessToken
+    if (!tokenValid(120000L)) refreshGoogleToken()
+    return tokenValid(0L) ? atomicState.googleAccessToken : null
 }
 
 private void setChildStatus(String v) {
@@ -419,9 +464,16 @@ private void setChildStatus(String v) {
 
 def discoverCameras() {
     state.remove("discoverError")
+    String token = googleToken()
+    if (!token) {
+        state.discoverError = "Couldn't list devices: ${atomicState.authError ?: 'no Google access token, try again in a minute'}".toString()
+        log.error state.discoverError
+        return
+    }
     try {
         httpGet([uri: SDM_BASE, path: "/v1/enterprises/${projectId}/devices",
-                 headers: [Authorization: "Bearer ${googleToken()}"],
+                 headers: [Authorization: "Bearer ${token}"],
+                 timeout: HTTP_TIMEOUT,
                  contentType: "application/json"]) { resp ->
             Map cams = [:]
             resp.data?.devices?.each { dev ->
@@ -436,6 +488,12 @@ def discoverCameras() {
                             name: dev.name,
                             webrtc: protos.contains("WEB_RTC")]
             }
+            if (!cams && state.cameras) {
+                state.discoverError = "Google returned no cameras, so the previous list was kept. " +
+                                      "Re-authorize and tick your cameras on the Nest permissions screen."
+                log.warn "Nest Camera Stream: ${state.discoverError}"
+                return
+            }
             state.cameras = cams
             logDebug "Found cameras: ${cams}"
         }
@@ -445,17 +503,38 @@ def discoverCameras() {
     }
 }
 
+// Never throws. Returns [ok: true, results: Map] or [ok: false, status: int, msg: String].
 private Map executeCommand(String id, String cmd, Map cmdParams) {
-    def cam = state.cameras?.get(id)
-    Map result = [:]
-    httpPost([uri: SDM_BASE, path: "/v1/${cam.name}:executeCommand",
-              headers: [Authorization: "Bearer ${googleToken()}"],
-              requestContentType: "application/json",
-              contentType: "application/json",
-              body: JsonOutput.toJson([command: CMD_PREFIX + cmd, params: cmdParams])]) { resp ->
-        result = (resp.data?.results ?: [:]) as Map
+    if (!takeSlot("all", MAX_COMMANDS_PER_MIN)) {
+        return [ok: false, status: 429, msg: "over ${MAX_COMMANDS_PER_MIN} commands/min, not sent"]
     }
-    return result
+    String token = googleToken()
+    Map r = sendCommand(token, id, cmd, cmdParams)
+    if (r.status == 401 && token) {
+        // Rejected early: refresh (unless another request already did) and retry once
+        if (atomicState.googleAccessToken == token) atomicState.googleTokenExpires = 0
+        String fresh = googleToken()
+        if (fresh && fresh != token) r = sendCommand(fresh, id, cmd, cmdParams)
+    }
+    return r
+}
+
+private Map sendCommand(String token, String id, String cmd, Map cmdParams) {
+    if (!token) return [ok: false, status: 401, msg: "no valid Google access token"]
+    Map out = [ok: false, status: 0, msg: "no response"]
+    try {
+        httpPost([uri: SDM_BASE, path: "/v1/${state.cameras[id].name}:executeCommand",
+                  headers: [Authorization: "Bearer ${token}"],
+                  requestContentType: "application/json",
+                  contentType: "application/json",
+                  timeout: HTTP_TIMEOUT,
+                  body: JsonOutput.toJson([command: CMD_PREFIX + cmd, params: cmdParams])]) { resp ->
+            out = [ok: true, status: 200, results: (resp.data?.results ?: [:]) as Map]
+        }
+    } catch (e) {
+        out = [ok: false, status: httpStatus(e), msg: errText(e)]
+    }
+    return out
 }
 
 /* ------------------------------------------------------------------ */
@@ -482,7 +561,7 @@ private boolean allowed(id, key) {
     else if (!cams[sid]) why = "camera not in discovered list (${cams.size()} known)"
     else if (!expected) why = "no key stored for this camera (${keys.size()} keys) – open the app and click Done"
     else if (!safeEquals(expected, skey)) why = "key mismatch (link key ${skey.length()} chars) – link is out of date"
-    if (why) log.warn "Nest Camera Stream: rejected request for ...${sid ? sid.takeRight(6) : '?'}: ${why}"
+    if (why) log.warn "Nest Camera Stream: rejected request for ...${sid ? sid.substring(Math.max(0, sid.length() - 6)) : '?'}: ${why}"
     return why == null
 }
 
@@ -498,10 +577,13 @@ private boolean safeEquals(a, b) {
 
 private String newSecret() { UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "") }
 
-private void ensureViewKeys() {
+// Keys of deselected cameras are kept until Done (prune), so an accidental untick in the
+// app doesn't break that camera's links. allowed() still rejects deselected cameras.
+private void ensureViewKeys(boolean prune = false) {
     List sel = (selectedCameras ?: []).collect { it.toString() }
     Map old = (state.viewKeys ?: [:]) as Map
     Map keys = [:]
+    if (!prune) keys.putAll(old)
     sel.each { id -> keys[id] = old[id] ?: newSecret() }
     state.viewKeys = keys
 }
@@ -510,20 +592,31 @@ def regenerateLinks() {
     state.viewKeys = [:]
     ensureViewKeys()
     try { state.accessToken = createAccessToken() } catch (e) { log.warn "Couldn't rotate Hubitat access token: ${e.message}" }
-    streamLog.clear()
+    callLog.clear()
     getChildDevices().each { d -> String id = d.deviceNetworkId - "nestcam-"; if (state.cameras?.get(id)) updateChild(d, id) }
     log.warn "Nest Camera Stream: all viewer links regenerated – old links no longer work"
 }
 
-// Simple sliding-window limit on new streams per camera
-private boolean overStreamLimit(String id) {
+// Sliding one-minute window. Returns false when the limit is reached.
+private boolean takeSlot(String name, int limit) {
     long cutoff = now() - 60000L
-    List times = ((streamLog.get(id) ?: []) as List).findAll { (it as long) >= cutoff }
-    boolean over = times.size() >= MAX_STREAMS_PER_MIN
-    if (!over) times << now()
-    streamLog.put(id, times)
-    return over
+    List times = ((callLog.get(name) ?: []) as List).findAll { (it as long) >= cutoff }
+    boolean ok = times.size() < limit
+    if (ok) times << now()
+    callLog.put(name, times)
+    return ok
 }
+
+// What the browser is told. "code" drives the player's retry behaviour.
+private Map publicError(Map r) {
+    if (r.status == 429) return [error: "Google rate limit", code: "rate"]
+    if (r.status == 401) return [error: atomicState.authError ?: "Google sign-in problem", code: "auth"]
+    if (r.status == 403) return [error: "No permission for this camera – re-authorize in the Hubitat app", code: "auth"]
+    if (r.msg?.toString()?.toLowerCase()?.contains("not available for streaming")) return [error: "Camera offline", code: "offline"]
+    return [error: "Camera unavailable", code: "camera"]
+}
+
+private Map linkError() { [error: "Link out of date", code: "link"] }
 
 private def json(Map data, int status = 200) {
     render contentType: "application/json", status: status, data: JsonOutput.toJson(data)
@@ -531,48 +624,45 @@ private def json(Map data, int status = 200) {
 
 def apiGenerate() {
     Map b = readBody()
-    if (!allowed(b.device, b.key)) return json([error: "Not authorized"], 403)
-    if (!b.offerSdp || b.offerSdp.toString().length() > 20000) return json([error: "Bad offer"], 400)
-    if (overStreamLimit(b.device)) {
-        log.warn "Stream rate limit hit for ${state.cameras[b.device].label}"
-        return json([error: "Too many requests – wait a minute"], 429)
-    }
+    if (!allowed(b.device, b.key)) return json(linkError(), 403)
+    if (!b.offerSdp || b.offerSdp.toString().length() > 20000) return json([error: "Bad offer", code: "camera"], 400)
+    String id = b.device.toString()
+    String label = state.cameras[id].label
     if (atomicState.authError) {
         refreshGoogleToken()   // throttled; clears authError if the user re-authorized
-        if (atomicState.authError) return json([error: atomicState.authError], 401)
+        if (atomicState.authError) return json([error: atomicState.authError, code: "auth"], 401)
     }
-    try {
-        Map r = executeCommand(b.device, "GenerateWebRtcStream", [offerSdp: b.offerSdp])
-        logDebug "Stream started for ${state.cameras[b.device].label}, expires ${r.expiresAt}"
-        return json([answerSdp: r.answerSdp, mediaSessionId: r.mediaSessionId, expiresAt: r.expiresAt])
-    } catch (e) {
-        log.warn "GenerateWebRtcStream failed for ${state.cameras[b.device].label}: ${errText(e)}"
-        if (httpStatus(e) == 429) return json([error: "Google rate limit"], 429)
-        return json([error: "Camera unavailable"], 502)
+    if (!takeSlot("stream-${id}".toString(), MAX_STREAMS_PER_MIN)) {
+        log.warn "Stream rate limit hit for ${label}"
+        return json([error: "Google rate limit", code: "rate"], 429)
     }
+    Map r = executeCommand(id, "GenerateWebRtcStream", [offerSdp: b.offerSdp])
+    if (!r.ok || !r.results.answerSdp) {
+        log.warn "GenerateWebRtcStream failed for ${label}: ${r.msg ?: 'no answer from Google'}"
+        return json(publicError(r), r.status == 429 ? 429 : 502)
+    }
+    logDebug "Stream started for ${label}, expires ${r.results.expiresAt}"
+    return json([answerSdp: r.results.answerSdp, mediaSessionId: r.results.mediaSessionId, expiresAt: r.results.expiresAt])
 }
 
 def apiExtend() {
     Map b = readBody()
-    if (!allowed(b.device, b.key) || !b.mediaSessionId) return json([error: "Not authorized"], 403)
-    try {
-        Map r = executeCommand(b.device, "ExtendWebRtcStream", [mediaSessionId: b.mediaSessionId])
-        return json([mediaSessionId: r.mediaSessionId ?: b.mediaSessionId, expiresAt: r.expiresAt])
-    } catch (e) {
-        logDebug "ExtendWebRtcStream failed: ${errText(e)}"
-        return json([error: httpStatus(e) == 429 ? "Google rate limit" : "Extend failed"], httpStatus(e) == 429 ? 429 : 502)
+    if (!allowed(b.device, b.key)) return json(linkError(), 403)
+    if (!b.mediaSessionId) return json([error: "No session", code: "camera"], 400)
+    Map r = executeCommand(b.device.toString(), "ExtendWebRtcStream", [mediaSessionId: b.mediaSessionId])
+    if (!r.ok) {
+        logDebug "ExtendWebRtcStream failed: ${r.msg}"
+        return json(publicError(r), r.status == 429 ? 429 : 502)
     }
+    return json([mediaSessionId: r.results.mediaSessionId ?: b.mediaSessionId, expiresAt: r.results.expiresAt])
 }
 
 def apiStop() {
     Map b = readBody()
     if (!allowed(b.device, b.key) || !b.mediaSessionId) return json([ok: false], 403)
-    try {
-        executeCommand(b.device, "StopWebRtcStream", [mediaSessionId: b.mediaSessionId])
-    } catch (e) {
-        logDebug "StopWebRtcStream failed: ${errText(e)}"
-    }
-    return json([ok: true])
+    Map r = executeCommand(b.device.toString(), "StopWebRtcStream", [mediaSessionId: b.mediaSessionId])
+    if (!r.ok) logDebug "StopWebRtcStream failed (stream will expire by itself): ${r.msg}"
+    return json([ok: r.ok])
 }
 
 /* ------------------------------------------------------------------ */
@@ -656,6 +746,9 @@ private String playerHtml(String id, String label) {
   // One "session" = one RTCPeerConnection + one Google mediaSessionId.
   // gen increments on every (re)start/pause so stale async work can tell it's obsolete.
   let active = null, gen = 0, renewTimer = null, retryTimer = null, backoff = 3000, connecting = false;
+  const LIFE = 300000;       // Google streams last 5 minutes; timed locally so a wrong tablet clock doesn't matter
+  let noExtendUntil = 0;     // set when this camera can't extend (battery)
+  const jitter = ms => Math.random() * ms;   // keeps several tiles from calling Google at once
 
   function status(t){ statusEl.textContent = t || ''; statusEl.style.display = t ? 'block' : 'none'; }
 
@@ -665,7 +758,11 @@ private String playerHtml(String id, String label) {
   async function post(path, body){
     const r = await fetch(api(path), {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    if (!r.ok || j.error) {
+      const e = new Error(j.error || ('HTTP ' + r.status));
+      e.code = j.code || (j.error === 'invalid_token' ? 'link' : '');
+      throw e;
+    }
     return j;
   }
 
@@ -685,7 +782,7 @@ private String playerHtml(String id, String label) {
     pc.addTransceiver('audio', {direction: 'recvonly'});
     pc.addTransceiver('video', {direction: 'recvonly'});
     pc.createDataChannel('dataSendChannel');
-    const s = {pc, ms: new MediaStream(), session: null, expiresAt: null};
+    const s = {pc, ms: new MediaStream(), session: null, expiresAt: null, endsAt: 0};
     pc.ontrack = ev => s.ms.addTrack(ev.track);
     try {
       await pc.setLocalDescription(await pc.createOffer());
@@ -694,6 +791,7 @@ private String playerHtml(String id, String label) {
       const r = await post('stream', {device: DEVICE, key: KEY, offerSdp: sdp});
       s.session = r.mediaSessionId;
       s.expiresAt = r.expiresAt;
+      s.endsAt = Date.now() + LIFE;
       await pc.setRemoteDescription({type: 'answer', sdp: r.answerSdp});
       await new Promise((resolve, reject) => {
         const t = setTimeout(() => reject(new Error('No video')), 20000);
@@ -716,22 +814,21 @@ private String playerHtml(String id, String label) {
     const old = active;
     active = s;
     // Fresh <video> element for every stream: Android WebView can stop drawing a video
-    // whose srcObject is swapped. The new element sits on top until it plays, then the
-    // old one is removed (no blackout).
+    // whose srcObject is swapped. The new element starts underneath the old one, which
+    // stays (still playing) until the new one plays, so there's no black flash.
     const oldVideo = video, v = document.createElement('video');
     v.autoplay = true; v.muted = muted; v.playsInline = true; v.setAttribute('playsinline', '');
     v.style.objectFit = FIT;
-    oldVideo.after(v);
+    oldVideo.before(v);
     video = v;
     trackFrames(v);
     v.srcObject = s.ms;
     v.play().catch(() => {});
     let swapped = false;
-    const retire = () => { if (swapped) return; swapped = true; oldVideo.srcObject = null; oldVideo.remove(); };
+    const retire = () => { if (swapped) return; swapped = true; oldVideo.srcObject = null; oldVideo.remove(); stopSession(old); };
     v.addEventListener('playing', retire, {once: true});
     setTimeout(retire, 4000);
     status(''); nameEl.classList.add('live'); backoff = 3000;
-    stopSession(old);
     s.pc.addEventListener('connectionstatechange', () => {
       if (active !== s) return;
       const st = s.pc.connectionState;
@@ -744,23 +841,35 @@ private String playerHtml(String id, String label) {
     scheduleRenew(s);
   }
 
-  function scheduleRenew(s){
+  function scheduleRenew(s, ms){
     clearTimeout(renewTimer);
-    const ms = Math.max(20000, (Date.parse(s.expiresAt) || (Date.now() + 300000)) - Date.now() - 30000);
-    renewTimer = setTimeout(() => renew(s), ms);
+    renewTimer = setTimeout(() => renew(s), ms || Math.max(5000, s.endsAt - Date.now() - 30000 - jitter(10000)));
   }
 
   async function renew(s){
     if (active !== s || document.hidden) return;
     // Wired cams: extend in place, no interruption
-    try {
-      const r = await post('extend', {device: DEVICE, key: KEY, mediaSessionId: s.session});
-      if (active !== s) return;
-      s.session = r.mediaSessionId || s.session;
-      s.expiresAt = r.expiresAt;
-      scheduleRenew(s);
-      return;
-    } catch(e) { /* battery cams can't extend */ }
+    if (Date.now() >= noExtendUntil) {
+      try {
+        const r = await post('extend', {device: DEVICE, key: KEY, mediaSessionId: s.session});
+        if (active !== s) return;
+        s.session = r.mediaSessionId || s.session;
+        // On battery Google can ignore the request, so check that the expiry really moved
+        if (Date.parse(r.expiresAt) > Date.parse(s.expiresAt) + 30000) {
+          s.expiresAt = r.expiresAt;
+          s.endsAt = Date.now() + LIFE;
+          scheduleRenew(s);
+          return;
+        }
+        noExtendUntil = Date.now() + 3600000;
+      } catch(e) {
+        if (active !== s) return;
+        if (e.code === 'link') return outdated();
+        if (e.code === 'rate') return scheduleRenew(s, 10000 + jitter(3000));
+        // Battery cams can't extend: don't waste a command asking again for an hour
+        if (e.code === 'camera') noExtendUntil = Date.now() + 3600000;
+      }
+    }
     // Otherwise open a new stream in the background and swap when it's live (no blackout)
     const myGen = gen;
     try {
@@ -768,8 +877,18 @@ private String playerHtml(String id, String label) {
       if (myGen !== gen || active !== s || document.hidden) { stopSession(n); return; }
       attach(n);
     } catch(e) {
-      if (myGen === gen && active === s) reconnect('Reconnecting…');
+      if (myGen !== gen || active !== s) return;
+      if (e.code === 'link') return outdated();
+      // Keep showing the current stream while it lasts; the watchdog reconnects once it ends
+      scheduleRenew(s, 10000 + jitter(3000));
     }
+  }
+
+  // The key or token was replaced: retrying can't help, so stop asking the hub.
+  // (Coming back to the page tries once more.)
+  function outdated(){
+    pause();
+    status('Link out of date – copy the current one from the Hubitat app');
   }
 
   async function start(){
@@ -784,14 +903,15 @@ private String playerHtml(String id, String label) {
       attach(s);
     } catch(e) {
       if (myGen !== gen) return;
-      if (/rate limit/i.test(e.message)) {
+      if (e.code === 'link') return outdated();
+      if (e.code === 'rate') {
         // Google's per-minute quota: wait it out instead of making it worse
         status('Google rate limit – retrying in a minute');
         retryTimer = setTimeout(start, 65000 + Math.random() * 15000);
         return;
       }
       status(e.message + ' – retrying');
-      retryTimer = setTimeout(start, backoff + Math.random() * 1000);
+      retryTimer = setTimeout(start, backoff + jitter(3000));
       backoff = Math.min(backoff * 2, 60000);
     } finally {
       if (myGen === gen) connecting = false;
@@ -857,7 +977,7 @@ private String playerHtml(String id, String label) {
     lastTick = now;
     if (document.hidden || connecting || !active) { lastFrames = -1; lastProgress = now; return; }
     const s = active;
-    if (s.expiresAt && Date.parse(s.expiresAt) < now) { reconnect('Reconnecting…'); return; }
+    if (s.endsAt < now) { reconnect('Reconnecting…'); return; }
     if (slept) scheduleRenew(s);   // timers were frozen; re-arm renewal from the real clock
     const n = await framesDecoded(s);
     if (active !== s) return;

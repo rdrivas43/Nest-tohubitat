@@ -1,12 +1,12 @@
 {
   "packageName": "Nest Camera Stream",
   "author": "RDR",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "minimumHEVersion": "2.3.0",
-  "dateReleased": "2026-12-13",
+  "dateReleased": "2026-12-21",
   "documentationLink": "https://github.com/rdrivas43/Nest-tohubitat#readme",
   "communityLink": "https://github.com/rdrivas43/Nest-tohubitat/issues",
-  "releaseNotes": "1.5.2 - Fixes the picture freezing on Android tablets while the stream keeps running. 1.5.1 - Fixes frozen video on Android tablets (Fully Kiosk) after the screen sleeps. 1.5.0 - Fewer Google API commands to avoid 429 rate limits. 1.4.4 - Fix invalid_token after regenerating links. 1.4.3 - Log why links are rejected. 1.4.2 - Fix Google sign-in and camera link errors (Character.xor). 1.4.1 - Shorter sign-in code. 1.4.0 - Per-camera secret view keys, link regeneration, OAuth nonce, rate limiting, HTML escaping.",
+  "releaseNotes": "1.6.0 - Fixes rejected-link crash, links breaking after first Done, devices deleted on an empty camera list; stays under Google rate limits; smoother renewals. 1.5.2 - Fixes the picture freezing on Android tablets while the stream keeps running. 1.5.1 - Fixes frozen video on Android tablets (Fully Kiosk) after the screen sleeps. 1.5.0 - Fewer Google API commands to avoid 429 rate limits. 1.4.4 - Fix invalid_token after regenerating links. 1.4.3 - Log why links are rejected. 1.4.2 - Fix Google sign-in and camera link errors (Character.xor). 1.4.1 - Shorter sign-in code. 1.4.0 - Per-camera secret view keys, link regeneration, OAuth nonce, rate limiting, HTML escaping.",
   "apps": [
     {
       "id": "6f1d6a52-3e0b-4b7e-9c1a-8e2f4f6b9a01",
